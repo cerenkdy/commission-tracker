@@ -31,7 +31,7 @@ const S3_BUCKET = process.env.S3_BUCKET || "";
 const AWS_REGION = process.env.AWS_REGION || "eu-north-1";
 const INTERNAL_SECRET = process.env.INTERNAL_SECRET || "";
 
-const STATUSES = ["in_progress", "delivered", "paid"]; // tags: a commission can have several
+const STATUSES = ["waitlist", "in_progress", "delivered"]; // one at a time; "paid" is separate
 const FILE_KINDS = ["showcase", "deliver"];
 const UPLOAD_URL_SECONDS = 5 * 60;
 const VIEW_URL_SECONDS = 15 * 60;
@@ -116,16 +116,27 @@ async function viewUrl(key) {
   });
 }
 
-function cleanTags(value) {
-  if (!Array.isArray(value)) return null;
-  return STATUSES.filter((tag) => value.includes(tag));
+function today() {
+  return new Date().toISOString().slice(0, 10);
 }
 
-// Tags and files of a commission, including records saved by the first
-// version of the app (one "status" and one file per commission).
-function readTags(d) {
-  if (Array.isArray(d.tags)) return STATUSES.filter((tag) => d.tags.includes(tag));
-  return STATUSES.includes(d.status) ? [d.status] : [];
+// Status, payment and delivery date of a commission. Also understands records
+// saved by earlier versions of the app (a single status, or a list of tags).
+function readState(d) {
+  let status = "in_progress";
+  let paid = false;
+  if (typeof d.paid === "boolean") {
+    if (STATUSES.includes(d.status)) status = d.status;
+    paid = d.paid;
+  } else if (Array.isArray(d.tags)) {
+    if (d.tags.includes("delivered")) status = "delivered";
+    paid = d.tags.includes("paid");
+  } else if (d.status === "delivered" || d.status === "paid") {
+    status = "delivered";
+    paid = d.status === "paid";
+  }
+  const deliveredDate = status === "delivered" && isDate(d.deliveredDate) ? d.deliveredDate : null;
+  return { status, paid, deliveredDate };
 }
 
 function readFiles(d) {
@@ -164,7 +175,7 @@ async function toClient(doc, { includeNotes }) {
     clientName: d.clientName,
     title: d.title,
     submissionDate: d.submissionDate,
-    tags: readTags(d),
+    ...readState(d),
     files,
     createdAt: d.createdAt,
   };
@@ -217,7 +228,6 @@ async function getOwnedDoc(req, res) {
 
 // App
 
-
 const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "100kb" }));
@@ -243,7 +253,8 @@ app.post("/api/commissions", requireUser, async (req, res) => {
   const clientName = cleanText(body.clientName, 120);
   const title = cleanText(body.title, 200);
   const notes = cleanText(body.notes, 2000);
-  const tags = cleanTags(body.tags) || (STATUSES.includes(body.status) ? [body.status] : ["in_progress"]);
+  const status = STATUSES.includes(body.status) ? body.status : "in_progress";
+  const paid = body.paid === true;
   const submissionDate = body.submissionDate;
 
   if (!clientName || !title) {
@@ -259,11 +270,15 @@ app.post("/api/commissions", requireUser, async (req, res) => {
     clientName,
     title,
     notes,
-    tags,
+    status,
+    paid,
     submissionDate,
     files: {},
     createdAt: new Date().toISOString(),
   };
+  if (status === "delivered") {
+    record.deliveredDate = isDate(body.deliveredDate) ? body.deliveredDate : today();
+  }
 
   let uploadUrl = null;
   const file = await newFile(req.userId, ref.id, body);
@@ -312,19 +327,36 @@ app.delete("/api/commissions/:id/files/:fileId", requireUser, async (req, res) =
   res.json({ ok: true });
 });
 
-// Change details or tags.
+// Change details, status, payment or delivery date.
 app.patch("/api/commissions/:id", requireUser, async (req, res) => {
   const found = await getOwnedDoc(req, res);
   if (!found) return;
   const body = req.body || {};
   const changes = {};
 
-  if (body.tags !== undefined) {
-    const tags = cleanTags(body.tags);
-    if (!tags || tags.length !== body.tags.length) {
-      return res.status(400).json({ error: "Unknown tag." });
+  // Status, payment and delivery date are saved together, so a record from an
+  // earlier version of the app is brought to the current form on its first edit.
+  if (body.status !== undefined || body.paid !== undefined || body.deliveredDate !== undefined) {
+    const state = readState(found.snap.data());
+    if (body.status !== undefined) {
+      if (!STATUSES.includes(body.status)) return res.status(400).json({ error: "Unknown status." });
+      state.status = body.status;
     }
-    changes.tags = tags;
+    if (body.paid !== undefined) {
+      if (typeof body.paid !== "boolean") return res.status(400).json({ error: "Paid must be true or false." });
+      state.paid = body.paid;
+    }
+    if (body.deliveredDate !== undefined) {
+      if (!isDate(body.deliveredDate)) {
+        return res.status(400).json({ error: "Delivery date must look like 2026-12-13." });
+      }
+      state.deliveredDate = body.deliveredDate;
+    }
+    changes.status = state.status;
+    changes.paid = state.paid;
+    // The delivery date exists only while the status is "delivered".
+    changes.deliveredDate = state.status === "delivered" ? state.deliveredDate || today() : FieldValue.delete();
+    changes.tags = FieldValue.delete();
   }
   if (body.clientName !== undefined) {
     const v = cleanText(body.clientName, 120);

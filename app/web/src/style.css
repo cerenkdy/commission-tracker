@@ -328,22 +328,6 @@ textarea:focus-visible,
   overflow-wrap: anywhere;
 }
 
-.tag-pick {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  border: 0;
-  padding: 0;
-  margin: 0;
-}
-
-.tag-pick legend {
-  font-size: 0.85rem;
-  color: var(--muted);
-  padding: 0;
-  margin-bottom: 6px;
-}
-
 label.check {
   display: flex;
   align-items: center;
@@ -412,11 +396,34 @@ label.check input {
   flex-wrap: wrap;
 }
 
-.item-tags {
+.item-state {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: center;
+  gap: 8px 14px;
   margin-top: 4px;
+}
+
+.item-state select,
+.item-state input[type="date"] {
+  width: auto;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+label.form-check {
+  align-self: end;
+  padding-bottom: 10px;
+}
+
+.badge.waitlist {
+  background: #efece7;
+  color: #5c5564;
+}
+
+.badge.unpaid {
+  background: #fbefd9;
+  color: #7a5200;
 }
 
 [hidden] {

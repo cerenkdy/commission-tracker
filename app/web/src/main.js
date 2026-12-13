@@ -1,7 +1,7 @@
 // Artist page: sign in with Microsoft Entra ID, manage commissions, upload artwork.
 
 import { PublicClientApplication } from "@azure/msal-browser";
-import { TAG_LABELS, KIND_LABELS, el, commissionCard, showMessage } from "./render.js";
+import { STATUS_LABELS, KIND_LABELS, el, commissionCard, showMessage } from "./render.js";
 
 const SCOPES = ["openid", "profile"];
 
@@ -58,6 +58,7 @@ async function api(path, options = {}) {
 async function run(action) {
   try {
     showMessage("");
+    $("link-result").hidden = true; // an old client link should not stay on screen
     await action();
   } catch (err) {
     showMessage(err.message, "error");
@@ -144,22 +145,53 @@ function renderFilter() {
 }
 
 function cardActions(item) {
-  // Tags: any combination can be ticked.
-  const tagBoxes = Object.entries(TAG_LABELS).map(([tag, label]) =>
-    el("label", { class: "check" }, [
-      el("input", {
-        type: "checkbox",
-        checked: item.tags.includes(tag),
-        onchange: (event) =>
-          run(async () => {
-            const tags = event.target.checked ? [...item.tags, tag] : item.tags.filter((t) => t !== tag);
-            await api(`/api/commissions/${item.id}`, { method: "PATCH", body: JSON.stringify({ tags }) });
-            await loadList();
-          }),
-      }),
-      document.createTextNode(label),
-    ])
+  const save = (changes) =>
+    run(async () => {
+      await api(`/api/commissions/${item.id}`, { method: "PATCH", body: JSON.stringify(changes) });
+      await loadList();
+    });
+  const localToday = () => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  };
+
+  // One status at a time. Choosing "Delivered" also saves today's date as the delivery date.
+  const statusPicker = el(
+    "select",
+    {
+      "aria-label": "Status",
+      onchange: (event) => {
+        const status = event.target.value;
+        save(status === "delivered" ? { status, deliveredDate: localToday() } : { status });
+      },
+    },
+    Object.entries(STATUS_LABELS).map(([value, label]) =>
+      el("option", { value, text: label, selected: value === item.status })
+    )
   );
+
+  // Payment is separate from the status.
+  const paidBox = el("label", { class: "check" }, [
+    el("input", {
+      type: "checkbox",
+      checked: item.paid,
+      onchange: (event) => save({ paid: event.target.checked }),
+    }),
+    document.createTextNode("Paid"),
+  ]);
+
+  // The delivery date can be corrected while the status is "Delivered".
+  const deliveredDate =
+    item.status === "delivered"
+      ? el("label", { class: "inline" }, [
+          document.createTextNode("Delivered on"),
+          el("input", {
+            type: "date",
+            value: item.deliveredDate || "",
+            onchange: (event) => event.target.value && save({ deliveredDate: event.target.value }),
+          }),
+        ])
+      : null;
 
   const addButtons = Object.entries(KIND_LABELS).map(([kind, label]) =>
     el("button", {
@@ -190,7 +222,7 @@ function cardActions(item) {
   });
 
   return [
-    el("div", { class: "item-tags" }, tagBoxes),
+    el("div", { class: "item-state" }, [statusPicker, paidBox, deliveredDate]),
     el("div", { class: "item-actions" }, [...addButtons, link, remove]),
   ];
 }
@@ -234,7 +266,6 @@ async function onSubmit(event) {
   const form = event.target;
   const file = form.file.files[0];
   const kind = form.fileKind.value;
-  const tags = [...form.querySelectorAll('input[name="tags"]:checked')].map((box) => box.value);
   const status = $("form-status");
   $("save").disabled = true;
   showMessage("");
@@ -247,7 +278,9 @@ async function onSubmit(event) {
         clientName: form.clientName.value,
         title: form.title.value,
         submissionDate: form.submissionDate.value,
-        tags,
+        status: form.status.value,
+        paid: form.paid.checked,
+        deliveredDate: new Date().toISOString().slice(0, 10),
         notes: form.notes.value,
         fileName: file ? file.name : "",
         fileType: file ? file.type || "application/octet-stream" : "",
