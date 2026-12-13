@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import express from "express";
-import { Firestore } from "@google-cloud/firestore";
+import { Firestore, FieldValue } from "@google-cloud/firestore";
 import {
   S3Client,
   PutObjectCommand,
@@ -31,7 +31,8 @@ const S3_BUCKET = process.env.S3_BUCKET || "";
 const AWS_REGION = process.env.AWS_REGION || "eu-north-1";
 const INTERNAL_SECRET = process.env.INTERNAL_SECRET || "";
 
-const STATUSES = ["in_progress", "delivered", "paid"];
+const STATUSES = ["in_progress", "delivered", "paid"]; // tags: a commission can have several
+const FILE_KINDS = ["showcase", "deliver"];
 const UPLOAD_URL_SECONDS = 5 * 60;
 const VIEW_URL_SECONDS = 15 * 60;
 
@@ -43,7 +44,6 @@ const portalLinks = db.collection("portalLinks");
 
 // The AWS SDK reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY by itself.
 // The two checksum options keep browser uploads through signed links simple.
-
 const s3 = new S3Client({
   region: AWS_REGION,
   requestChecksumCalculation: "WHEN_REQUIRED",
@@ -116,25 +116,85 @@ async function viewUrl(key) {
   });
 }
 
+function cleanTags(value) {
+  if (!Array.isArray(value)) return null;
+  return STATUSES.filter((tag) => value.includes(tag));
+}
+
+// Tags and files of a commission, including records saved by the first
+// version of the app (one "status" and one file per commission).
+function readTags(d) {
+  if (Array.isArray(d.tags)) return STATUSES.filter((tag) => d.tags.includes(tag));
+  return STATUSES.includes(d.status) ? [d.status] : [];
+}
+
+function readFiles(d) {
+  const files = { ...(d.files || {}) };
+  if (d.fileKey) {
+    files.legacy = {
+      kind: "showcase",
+      name: d.fileName,
+      key: d.fileKey,
+      contentType: d.contentType,
+      size: d.fileSize,
+      status: d.fileStatus === "processed" ? "processed" : "pending",
+      createdAt: d.createdAt,
+    };
+  }
+  return files;
+}
+
 async function toClient(doc, { includeNotes }) {
   const d = doc.data();
+  const files = await Promise.all(
+    Object.entries(readFiles(d))
+      .sort((a, b) => String(a[1].createdAt).localeCompare(String(b[1].createdAt)))
+      .map(async ([id, f]) => ({
+        id,
+        kind: FILE_KINDS.includes(f.kind) ? f.kind : "showcase",
+        name: f.name || "file",
+        size: f.size || null,
+        contentType: f.contentType || null,
+        status: f.status === "processed" ? "processed" : "pending",
+        url: f.status === "processed" ? await viewUrl(f.key) : null,
+      }))
+  );
   const out = {
     id: doc.id,
     clientName: d.clientName,
     title: d.title,
     submissionDate: d.submissionDate,
-    status: d.status,
-    fileName: d.fileName || null,
-    fileStatus: d.fileStatus || "none",
-    fileSize: d.fileSize || null,
-    contentType: d.contentType || null,
+    tags: readTags(d),
+    files,
     createdAt: d.createdAt,
   };
   if (includeNotes) out.notes = d.notes || "";
-  if (d.fileKey && d.fileStatus === "processed") {
-    out.fileUrl = await viewUrl(d.fileKey);
-  }
   return out;
+}
+
+// Creates the record of a new file and a signed upload link for it.
+async function newFile(ownerId, commissionId, body) {
+  const name = cleanText(body.fileName, 200);
+  if (!name) return null;
+  const contentType = cleanText(body.fileType, 100) || "application/octet-stream";
+  const kind = FILE_KINDS.includes(body.fileKind) ? body.fileKind : "showcase";
+  const fileId = `f${crypto.randomBytes(6).toString("hex")}`;
+  const key = `uploads/${ownerId}/${commissionId}/${fileId}-${safeFileName(name)}`;
+  const uploadUrl = await getSignedUrl(
+    s3,
+    new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, ContentType: contentType }),
+    { expiresIn: UPLOAD_URL_SECONDS }
+  );
+  const record = { kind, name, key, contentType, status: "pending", createdAt: new Date().toISOString() };
+  return { fileId, record, uploadUrl };
+}
+
+async function deleteFromS3(key) {
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: key }));
+  } catch (err) {
+    console.error("Could not delete file from S3:", err.name);
+  }
 }
 
 function sortNewestFirst(list) {
@@ -156,6 +216,7 @@ async function getOwnedDoc(req, res) {
 }
 
 // App
+
 
 const app = express();
 app.disable("x-powered-by");
@@ -182,7 +243,7 @@ app.post("/api/commissions", requireUser, async (req, res) => {
   const clientName = cleanText(body.clientName, 120);
   const title = cleanText(body.title, 200);
   const notes = cleanText(body.notes, 2000);
-  const status = STATUSES.includes(body.status) ? body.status : "in_progress";
+  const tags = cleanTags(body.tags) || (STATUSES.includes(body.status) ? [body.status] : ["in_progress"]);
   const submissionDate = body.submissionDate;
 
   if (!clientName || !title) {
@@ -198,44 +259,72 @@ app.post("/api/commissions", requireUser, async (req, res) => {
     clientName,
     title,
     notes,
-    status,
+    tags,
     submissionDate,
-    fileStatus: "none",
+    files: {},
     createdAt: new Date().toISOString(),
   };
 
   let uploadUrl = null;
-  const fileName = cleanText(body.fileName, 200);
-  if (fileName) {
-    const contentType = cleanText(body.fileType, 100) || "application/octet-stream";
-    const key = `uploads/${req.userId}/${ref.id}/${safeFileName(fileName)}`;
-    record.fileKey = key;
-    record.fileName = fileName;
-    record.contentType = contentType;
-    record.fileStatus = "pending";
-    uploadUrl = await getSignedUrl(
-      s3,
-      new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, ContentType: contentType }),
-      { expiresIn: UPLOAD_URL_SECONDS }
-    );
+  const file = await newFile(req.userId, ref.id, body);
+  if (file) {
+    record.files[file.fileId] = file.record;
+    uploadUrl = file.uploadUrl;
   }
 
   await ref.set(record);
   res.status(201).json({ id: ref.id, uploadUrl });
 });
 
-// Change details or status.
+// Add a file to an existing commission (showcase or delivery).
+app.post("/api/commissions/:id/files", requireUser, async (req, res) => {
+  const found = await getOwnedDoc(req, res);
+  if (!found) return;
+  const file = await newFile(req.userId, found.ref.id, req.body || {});
+  if (!file) return res.status(400).json({ error: "File name is required." });
+  if (Object.keys(readFiles(found.snap.data())).length >= 30) {
+    return res.status(400).json({ error: "This commission already has 30 files." });
+  }
+  await found.ref.update({ [`files.${file.fileId}`]: file.record });
+  res.status(201).json({ fileId: file.fileId, uploadUrl: file.uploadUrl });
+});
+
+// Remove one file from a commission.
+app.delete("/api/commissions/:id/files/:fileId", requireUser, async (req, res) => {
+  const found = await getOwnedDoc(req, res);
+  if (!found) return;
+  const fileId = String(req.params.fileId);
+  const file = readFiles(found.snap.data())[fileId];
+  if (!file) return res.status(404).json({ error: "Not found." });
+
+  await deleteFromS3(file.key);
+  if (fileId === "legacy") {
+    await found.ref.update({
+      fileKey: FieldValue.delete(),
+      fileName: FieldValue.delete(),
+      fileSize: FieldValue.delete(),
+      contentType: FieldValue.delete(),
+      fileStatus: "none",
+    });
+  } else {
+    await found.ref.update({ [`files.${fileId}`]: FieldValue.delete() });
+  }
+  res.json({ ok: true });
+});
+
+// Change details or tags.
 app.patch("/api/commissions/:id", requireUser, async (req, res) => {
   const found = await getOwnedDoc(req, res);
   if (!found) return;
   const body = req.body || {};
   const changes = {};
 
-  if (body.status !== undefined) {
-    if (!STATUSES.includes(body.status)) {
-      return res.status(400).json({ error: "Unknown status." });
+  if (body.tags !== undefined) {
+    const tags = cleanTags(body.tags);
+    if (!tags || tags.length !== body.tags.length) {
+      return res.status(400).json({ error: "Unknown tag." });
     }
-    changes.status = body.status;
+    changes.tags = tags;
   }
   if (body.clientName !== undefined) {
     const v = cleanText(body.clientName, 120);
@@ -259,18 +348,12 @@ app.patch("/api/commissions/:id", requireUser, async (req, res) => {
   res.json({ ok: true });
 });
 
-// Delete a commission and its file.
+// Delete a commission and its files.
 app.delete("/api/commissions/:id", requireUser, async (req, res) => {
   const found = await getOwnedDoc(req, res);
   if (!found) return;
-  const key = found.snap.data().fileKey;
-  if (key) {
-    try {
-      await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: key }));
-    } catch (err) {
-      console.error("Could not delete file from S3:", err.name);
-    }
-  }
+  const files = Object.values(readFiles(found.snap.data()));
+  await Promise.all(files.map((file) => deleteFromS3(file.key)));
   await found.ref.delete();
   res.json({ ok: true });
 });
@@ -317,23 +400,31 @@ app.post("/internal/processed", async (req, res) => {
 
   const { key, size, contentType } = req.body || {};
   const parts = String(key || "").split("/");
-  // Expected key: uploads/<ownerId>/<commissionId>/<fileName>
+  // Expected key: uploads/<ownerId>/<commissionId>/<fileId>-<fileName>
   if (parts.length !== 4 || parts[0] !== "uploads") {
     return res.status(400).json({ error: "Unexpected key." });
   }
 
   const ref = commissions.doc(parts[2]);
   const snap = await ref.get();
-  if (!snap.exists || snap.data().fileKey !== key) {
+  if (!snap.exists) return res.status(404).json({ error: "No commission for this file." });
+  const d = snap.data();
+  const type = cleanText(contentType, 100);
+
+  const entry = Object.entries(d.files || {}).find(([, file]) => file.key === key);
+  if (entry) {
+    const [fileId, file] = entry;
+    await ref.update({
+      [`files.${fileId}.status`]: "processed",
+      [`files.${fileId}.size`]: Number(size) || 0,
+      [`files.${fileId}.contentType`]: type || file.contentType,
+    });
+  } else if (d.fileKey === key) {
+    // A file saved by the first version of the app.
+    await ref.update({ fileStatus: "processed", fileSize: Number(size) || 0, contentType: type || d.contentType });
+  } else {
     return res.status(404).json({ error: "No commission for this file." });
   }
-
-  await ref.update({
-    fileStatus: "processed",
-    fileSize: Number(size) || 0,
-    contentType: cleanText(contentType, 100) || snap.data().contentType,
-    processedAt: new Date().toISOString(),
-  });
   res.json({ ok: true });
 });
 

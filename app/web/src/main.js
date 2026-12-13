@@ -1,7 +1,7 @@
 // Artist page: sign in with Microsoft Entra ID, manage commissions, upload artwork.
 
 import { PublicClientApplication } from "@azure/msal-browser";
-import { STATUS_LABELS, el, commissionCard, showMessage } from "./render.js";
+import { TAG_LABELS, KIND_LABELS, el, commissionCard, showMessage } from "./render.js";
 
 const SCOPES = ["openid", "profile"];
 
@@ -13,7 +13,6 @@ let pollTimer = null;
 const $ = (id) => document.getElementById(id);
 
 // Google Analytics 4
-
 function startAnalytics(gaId) {
   window.dataLayer = window.dataLayer || [];
   window.gtag = function gtag() {
@@ -55,6 +54,82 @@ async function api(path, options = {}) {
   return data;
 }
 
+// Runs an action and shows its error, if any, at the top of the page.
+async function run(action) {
+  try {
+    showMessage("");
+    await action();
+  } catch (err) {
+    showMessage(err.message, "error");
+  }
+}
+
+// Uploads
+// The file goes straight from the browser to the private S3 bucket.
+async function uploadToStorage(file, uploadUrl, kind) {
+  const upload = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+    body: file,
+  });
+  if (!upload.ok) throw new Error(`Upload failed (${upload.status})`);
+
+  // GA4 custom event
+  window.gtag("event", "upload_artwork", {
+    file_kind: kind,
+    file_type: file.type || "unknown",
+    file_size_kb: Math.round(file.size / 1024),
+  });
+}
+
+// Opens the file picker and adds the chosen files to an existing commission.
+function addFiles(item, kind) {
+  const picker = el("input", { type: "file", multiple: true });
+  picker.addEventListener("change", () =>
+    run(async () => {
+      for (const file of picker.files) {
+        showMessage(`Uploading ${file.name}…`);
+        const created = await api(`/api/commissions/${item.id}/files`, {
+          method: "POST",
+          body: JSON.stringify({
+            fileName: file.name,
+            fileType: file.type || "application/octet-stream",
+            fileKind: kind,
+          }),
+        });
+        await uploadToStorage(file, created.uploadUrl, kind);
+      }
+      showMessage("");
+      await loadList();
+    })
+  );
+  picker.click();
+}
+
+// Client link
+async function showClientLink(clientName) {
+  const { token } = await api("/api/portal-links", {
+    method: "POST",
+    body: JSON.stringify({ clientName }),
+  });
+  const url = `${window.location.origin}/portal.html?token=${token}`;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(url);
+    copied = true;
+  } catch (err) {
+    copied = false;
+  }
+  const box = $("link-result");
+  box.replaceChildren(
+    document.createTextNode(copied ? `Link for ${clientName} copied: ` : `Link for ${clientName}: `),
+    el("a", { href: url, target: "_blank", rel: "noopener", text: url })
+  );
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest" });
+  window.gtag("event", "share_client_link");
+}
+
 // List
 function renderFilter() {
   const select = $("client-filter");
@@ -68,46 +143,73 @@ function renderFilter() {
   $("client-link").hidden = !select.value;
 }
 
+function cardActions(item) {
+  // Tags: any combination can be ticked.
+  const tagBoxes = Object.entries(TAG_LABELS).map(([tag, label]) =>
+    el("label", { class: "check" }, [
+      el("input", {
+        type: "checkbox",
+        checked: item.tags.includes(tag),
+        onchange: (event) =>
+          run(async () => {
+            const tags = event.target.checked ? [...item.tags, tag] : item.tags.filter((t) => t !== tag);
+            await api(`/api/commissions/${item.id}`, { method: "PATCH", body: JSON.stringify({ tags }) });
+            await loadList();
+          }),
+      }),
+      document.createTextNode(label),
+    ])
+  );
+
+  const addButtons = Object.entries(KIND_LABELS).map(([kind, label]) =>
+    el("button", {
+      class: "button ghost",
+      type: "button",
+      text: `+ ${label} file`,
+      onclick: () => addFiles(item, kind),
+    })
+  );
+
+  const link = el("button", {
+    class: "button ghost",
+    type: "button",
+    text: "Client link",
+    onclick: () => run(() => showClientLink(item.clientName)),
+  });
+
+  const remove = el("button", {
+    class: "button ghost danger",
+    type: "button",
+    text: "Delete",
+    onclick: () =>
+      run(async () => {
+        if (!window.confirm(`Delete "${item.title}"? This also deletes its files.`)) return;
+        await api(`/api/commissions/${item.id}`, { method: "DELETE" });
+        await loadList();
+      }),
+  });
+
+  return [
+    el("div", { class: "item-tags" }, tagBoxes),
+    el("div", { class: "item-actions" }, [...addButtons, link, remove]),
+  ];
+}
+
 function renderList() {
   const filter = $("client-filter").value;
   const items = filter ? allItems.filter((i) => i.clientName === filter) : allItems;
 
-  const cards = items.map((item) => {
-    const statusPicker = el(
-      "select",
-      {
-        "aria-label": "Status",
-        onchange: async (event) => {
-          try {
-            await api(`/api/commissions/${item.id}`, {
-              method: "PATCH",
-              body: JSON.stringify({ status: event.target.value }),
-            });
-            await loadList();
-          } catch (err) {
-            showMessage(err.message, "error");
-          }
-        },
-      },
-      Object.entries(STATUS_LABELS).map(([value, label]) =>
-        el("option", { value, text: label, selected: value === item.status })
-      )
-    );
-    const remove = el("button", {
-      class: "button ghost danger",
-      text: "Delete",
-      onclick: async () => {
-        if (!window.confirm(`Delete "${item.title}"? This also deletes its file.`)) return;
-        try {
-          await api(`/api/commissions/${item.id}`, { method: "DELETE" });
+  const cards = items.map((item) =>
+    commissionCard(item, {
+      actions: cardActions(item),
+      onRemoveFile: (file) =>
+        run(async () => {
+          if (!window.confirm(`Remove "${file.name}"?`)) return;
+          await api(`/api/commissions/${item.id}/files/${file.id}`, { method: "DELETE" });
           await loadList();
-        } catch (err) {
-          showMessage(err.message, "error");
-        }
-      },
-    });
-    return commissionCard(item, [statusPicker, remove]);
-  });
+        }),
+    })
+  );
 
   $("list").replaceChildren(...cards);
   $("empty").hidden = allItems.length > 0;
@@ -121,16 +223,18 @@ async function loadList() {
 
   // While a file is still being processed by the Lambda function, check again.
   clearTimeout(pollTimer);
-  if (allItems.some((i) => i.fileStatus === "pending")) {
+  if (allItems.some((i) => i.files.some((f) => f.status === "pending"))) {
     pollTimer = setTimeout(() => loadList().catch(() => {}), 3000);
   }
 }
 
-// New commission + upload
+// New commission
 async function onSubmit(event) {
   event.preventDefault();
   const form = event.target;
   const file = form.file.files[0];
+  const kind = form.fileKind.value;
+  const tags = [...form.querySelectorAll('input[name="tags"]:checked')].map((box) => box.value);
   const status = $("form-status");
   $("save").disabled = true;
   showMessage("");
@@ -143,28 +247,17 @@ async function onSubmit(event) {
         clientName: form.clientName.value,
         title: form.title.value,
         submissionDate: form.submissionDate.value,
-        status: form.status.value,
+        tags,
         notes: form.notes.value,
         fileName: file ? file.name : "",
         fileType: file ? file.type || "application/octet-stream" : "",
+        fileKind: kind,
       }),
     });
 
     if (file && created.uploadUrl) {
-      status.textContent = "Uploading artwork…";
-      // The file goes straight from the browser to the private S3 bucket.
-      const upload = await fetch(created.uploadUrl, {
-        method: "PUT",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      if (!upload.ok) throw new Error(`Upload failed (${upload.status})`);
-
-      // GA4 custom event
-      window.gtag("event", "upload_artwork", {
-        file_type: file.type || "unknown",
-        file_size_kb: Math.round(file.size / 1024),
-      });
+      status.textContent = "Uploading file…";
+      await uploadToStorage(file, created.uploadUrl, kind);
     }
 
     form.reset();
@@ -177,35 +270,6 @@ async function onSubmit(event) {
     showMessage(err.message, "error");
   } finally {
     $("save").disabled = false;
-  }
-}
-
-// Client portal link
-async function onClientLink() {
-  const clientName = $("client-filter").value;
-  if (!clientName) return;
-  try {
-    const { token } = await api("/api/portal-links", {
-      method: "POST",
-      body: JSON.stringify({ clientName }),
-    });
-    const url = `${window.location.origin}/portal.html?token=${token}`;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(url);
-      copied = true;
-    } catch (err) {
-      copied = false;
-    }
-    const box = $("link-result");
-    box.replaceChildren(
-      document.createTextNode(copied ? "Link copied: " : "Client link: "),
-      el("a", { href: url, target: "_blank", rel: "noopener", text: url })
-    );
-    box.hidden = false;
-    window.gtag("event", "share_client_link");
-  } catch (err) {
-    showMessage(err.message, "error");
   }
 }
 
@@ -253,7 +317,7 @@ async function start() {
     $("link-result").hidden = true;
     renderList();
   });
-  $("client-link").addEventListener("click", onClientLink);
+  $("client-link").addEventListener("click", () => run(() => showClientLink($("client-filter").value)));
 
   await loadList();
 }
