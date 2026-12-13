@@ -1,8 +1,0 @@
-{
-  "spa": {
-    "redirectUris": [
-      "https://commissions-1025267762680.europe-west1.run.app",
-      "http://localhost:8080"
-    ]
-  }
-}
