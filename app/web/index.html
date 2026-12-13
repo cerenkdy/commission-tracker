@@ -46,12 +46,17 @@
               <input name="submissionDate" type="date" required />
             </label>
           </div>
-          <fieldset class="tag-pick">
-            <legend>Tags</legend>
-            <label class="check"><input type="checkbox" name="tags" value="in_progress" checked /> In progress</label>
-            <label class="check"><input type="checkbox" name="tags" value="delivered" /> Delivered</label>
-            <label class="check"><input type="checkbox" name="tags" value="paid" /> Paid</label>
-          </fieldset>
+          <div class="grid">
+            <label>
+              Status
+              <select name="status">
+                <option value="waitlist">Waitlist</option>
+                <option value="in_progress" selected>In progress</option>
+                <option value="delivered">Delivered</option>
+              </select>
+            </label>
+            <label class="check form-check"><input type="checkbox" name="paid" /> Paid</label>
+          </div>
           <label>
             Notes
             <textarea name="notes" rows="2" maxlength="2000"></textarea>

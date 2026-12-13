@@ -1,10 +1,10 @@
 // Small helpers shared by the artist page and the client portal.
 // Everything is built with textContent, so user text can never run as HTML.
 
-export const TAG_LABELS = {
+export const STATUS_LABELS = {
+  waitlist: "Waitlist",
   in_progress: "In progress",
   delivered: "Delivered",
-  paid: "Paid",
 };
 
 export const KIND_LABELS = {
@@ -94,14 +94,17 @@ function fileGroups(item, onRemoveFile) {
 // options.onRemoveFile: shows a remove button next to each file (artist page only).
 export function commissionCard(item, options = {}) {
   const actions = options.actions || [];
-  const badges = (item.tags || []).map((tag) =>
-    el("span", { class: `badge ${tag}`, text: TAG_LABELS[tag] || tag })
-  );
+  const badges = [
+    el("span", { class: `badge ${item.status}`, text: STATUS_LABELS[item.status] || item.status }),
+    el("span", { class: `badge ${item.paid ? "paid" : "unpaid"}`, text: item.paid ? "Paid" : "Unpaid" }),
+  ];
+  const dates = [`Submitted ${formatDate(item.submissionDate)}`];
+  if (item.deliveredDate) dates.push(`Delivered ${formatDate(item.deliveredDate)}`);
   return el("article", { class: "card item" }, [
     preview(item),
     el("div", { class: "item-body" }, [
       el("div", { class: "item-top" }, [el("h3", { text: item.title }), el("div", { class: "badges" }, badges)]),
-      el("p", { class: "muted", text: `${item.clientName} · ${formatDate(item.submissionDate)}` }),
+      el("p", { class: "muted", text: [item.clientName, ...dates].join(" · ") }),
       item.notes ? el("p", { class: "notes", text: item.notes }) : null,
       fileGroups(item, options.onRemoveFile),
       ...actions,
