@@ -1,0 +1,81 @@
+name: Deploy
+
+# On every merge to main: apply Terraform on both clouds, then build and
+# deploy the app image to Cloud Run.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # needed for OIDC login to both clouds
+  contents: read
+
+env:
+  GCP_PROJECT: ceren-term-project
+  GCP_REGION: europe-west1
+  GCP_WORKLOAD_IDENTITY_PROVIDER: projects/1025267762680/locations/global/workloadIdentityPools/github/providers/github
+  GCP_DEPLOY_SERVICE_ACCOUNT: github-deploy@ceren-term-project.iam.gserviceaccount.com
+  AWS_DEPLOY_ROLE: arn:aws:iam::775999088755:role/github-deploy
+  AWS_REGION: eu-north-1
+  SERVICE: commissions
+  IMAGE: europe-west1-docker.pkg.dev/ceren-term-project/commission-tracker/app
+
+jobs:
+  deploy:
+    name: Terraform apply and deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Log in to Google Cloud (OIDC)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Log in to AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform apply - AWS stack
+        working-directory: infra/aws
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve -lock-timeout=120s
+
+      - name: Terraform apply - Google Cloud stack
+        working-directory: infra/gcp
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve -lock-timeout=120s
+
+      - name: Build and push the app image
+        run: |
+          gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+          docker build -t "${IMAGE}:${GITHUB_SHA}" app
+          docker push "${IMAGE}:${GITHUB_SHA}"
+
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy "${SERVICE}" \
+            --image "${IMAGE}:${GITHUB_SHA}" \
+            --region "${GCP_REGION}" \
+            --project "${GCP_PROJECT}" \
+            --quiet
+
+      - name: Show the app address
+        run: |
+          gcloud run services describe "${SERVICE}" \
+            --region "${GCP_REGION}" \
+            --project "${GCP_PROJECT}" \
+            --format "value(status.url)"

@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+dist/
+app/server/public/
+infra/aws/build/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!infra/gcp/app_config.auto.tfvars
+
+# Local secrets
+.env
+.env.*
+gha-creds-*.json
+*.pem
+*_accessKeys.csv
+
+# Python
+__pycache__/
+*.pyc

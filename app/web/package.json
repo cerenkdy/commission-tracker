@@ -1,0 +1,16 @@
+{
+  "name": "commission-tracker-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@azure/msal-browser": "^5.0.0"
+  },
+  "devDependencies": {
+    "vite": "^8.0.0"
+  }
+}

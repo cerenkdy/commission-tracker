@@ -1,0 +1,83 @@
+name: PR checks
+
+# On every pull request: check the code, then show what Terraform would change.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write # needed for OIDC login to both clouds
+  contents: read
+
+env:
+  GCP_WORKLOAD_IDENTITY_PROVIDER: projects/1025267762680/locations/global/workloadIdentityPools/github/providers/github
+  GCP_DEPLOY_SERVICE_ACCOUNT: github-deploy@ceren-term-project.iam.gserviceaccount.com
+  AWS_DEPLOY_ROLE: arn:aws:iam::775999088755:role/github-deploy
+  AWS_REGION: eu-north-1
+
+jobs:
+  checks:
+    name: Code checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: API - install and syntax check
+        working-directory: app/server
+        run: |
+          npm ci
+          npm run check
+
+      - name: Front end - install and build
+        working-directory: app/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Lambda - syntax check
+        run: python3 -m py_compile lambda/handler.py
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform - formatting
+        run: terraform fmt -check -recursive infra
+
+  plan:
+    name: Terraform plan
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Log in to Google Cloud (OIDC)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Log in to AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Plan - AWS stack
+        working-directory: infra/aws
+        run: |
+          terraform init -input=false
+          terraform validate
+          terraform plan -input=false -lock-timeout=120s
+
+      - name: Plan - Google Cloud stack
+        working-directory: infra/gcp
+        run: |
+          terraform init -input=false
+          terraform validate
+          terraform plan -input=false -lock-timeout=120s

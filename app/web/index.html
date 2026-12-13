@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Commission Tracker</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1>Commission Tracker</h1>
+      </div>
+      <div class="account">
+        <span id="user-name" class="user-name"></span>
+        <button id="sign-out" class="button ghost" hidden>Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <p id="message" class="message" hidden></p>
+
+      <!-- Shown when signed out -->
+      <section id="signed-out" class="welcome" hidden>
+        <h2>Keep every commission in one place</h2>
+        <p>Save each artwork with its client, date and status. Share a private page with a client.</p>
+        <button id="sign-in" class="button primary">Sign in with Microsoft</button>
+      </section>
+
+      <!-- Shown when signed in -->
+      <section id="signed-in" hidden>
+        <form id="new-form" class="card form">
+          <h2>New commission</h2>
+          <div class="grid">
+            <label>
+              Client name
+              <input name="clientName" required maxlength="120" autocomplete="off" />
+            </label>
+            <label>
+              Title
+              <input name="title" required maxlength="200" autocomplete="off" />
+            </label>
+            <label>
+              Submission date
+              <input name="submissionDate" type="date" required />
+            </label>
+            <label>
+              Status
+              <select name="status">
+                <option value="in_progress">In progress</option>
+                <option value="delivered">Delivered</option>
+                <option value="paid">Paid</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            Notes
+            <textarea name="notes" rows="2" maxlength="2000"></textarea>
+          </label>
+          <label>
+            Artwork file
+            <input name="file" type="file" />
+          </label>
+          <div class="form-actions">
+            <button id="save" type="submit" class="button primary">Save commission</button>
+            <span id="form-status" class="muted"></span>
+          </div>
+        </form>
+
+        <div class="list-head">
+          <h2>My commissions</h2>
+          <div class="filters">
+            <label class="inline">
+              Client
+              <select id="client-filter">
+                <option value="">All clients</option>
+              </select>
+            </label>
+            <button id="client-link" class="button ghost" hidden>Copy client link</button>
+          </div>
+        </div>
+        <p id="link-result" class="muted" hidden></p>
+        <div id="list" class="list"></div>
+        <p id="empty" class="muted" hidden>No commissions yet. Add your first one above.</p>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
