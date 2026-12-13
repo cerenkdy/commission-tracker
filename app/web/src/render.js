@@ -1,10 +1,15 @@
 // Small helpers shared by the artist page and the client portal.
 // Everything is built with textContent, so user text can never run as HTML.
 
-export const STATUS_LABELS = {
+export const TAG_LABELS = {
   in_progress: "In progress",
   delivered: "Delivered",
   paid: "Paid",
+};
+
+export const KIND_LABELS = {
+  showcase: "Showcase",
+  deliver: "Delivery",
 };
 
 export function el(tag, props = {}, children = []) {
@@ -35,41 +40,71 @@ export function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const isImage = (file) => file.url && (file.contentType || "").startsWith("image/");
+
+// The picture on the card: the first showcase image, else any image.
 function preview(item) {
-  if (item.fileStatus === "pending") {
-    return el("div", { class: "thumb placeholder", text: "Processing…" });
-  }
-  if (!item.fileUrl) {
-    return el("div", { class: "thumb placeholder", text: "No file" });
-  }
-  if ((item.contentType || "").startsWith("image/")) {
-    return el("a", { class: "thumb", href: item.fileUrl, target: "_blank", rel: "noopener" }, [
-      el("img", { src: item.fileUrl, alt: item.title, loading: "lazy" }),
+  const files = item.files || [];
+  const image = files.find((f) => f.kind === "showcase" && isImage(f)) || files.find(isImage);
+  if (image) {
+    return el("a", { class: "thumb", href: image.url, target: "_blank", rel: "noopener" }, [
+      el("img", { src: image.url, alt: item.title, loading: "lazy" }),
     ]);
   }
-  return el("a", {
-    class: "thumb placeholder",
-    href: item.fileUrl,
-    target: "_blank",
-    rel: "noopener",
-    text: "Open file",
-  });
+  if (files.some((f) => f.status === "pending")) {
+    return el("div", { class: "thumb placeholder", text: "Processing…" });
+  }
+  return el("div", { class: "thumb placeholder", text: files.length ? "No preview" : "No file" });
 }
 
-// extras: optional list of extra nodes (status picker, delete button...) for the artist page.
-export function commissionCard(item, extras = []) {
-  const fileLine = [item.fileName, formatSize(item.fileSize)].filter(Boolean).join(" · ");
+function fileEntry(file, onRemoveFile) {
+  const size = formatSize(file.size);
+  const label = size ? `${file.name} (${size})` : file.name;
+  const name = file.url
+    ? el("a", { href: file.url, target: "_blank", rel: "noopener", text: label })
+    : el("span", { class: "muted", text: `${file.name} (processing…)` });
+  const remove = onRemoveFile
+    ? el("button", {
+        class: "file-remove",
+        type: "button",
+        title: "Remove this file",
+        "aria-label": `Remove ${file.name}`,
+        text: "×",
+        onclick: () => onRemoveFile(file),
+      })
+    : null;
+  return el("span", { class: "file" }, [name, remove]);
+}
+
+function fileGroups(item, onRemoveFile) {
+  const groups = Object.entries(KIND_LABELS)
+    .map(([kind, label]) => {
+      const files = (item.files || []).filter((f) => f.kind === kind);
+      if (!files.length) return null;
+      return el("div", { class: "file-group" }, [
+        el("span", { class: "kind", text: `${label}:` }),
+        ...files.map((f) => fileEntry(f, onRemoveFile)),
+      ]);
+    })
+    .filter(Boolean);
+  return groups.length ? el("div", { class: "files" }, groups) : null;
+}
+
+// options.actions: extra nodes under the card (artist page only).
+// options.onRemoveFile: shows a remove button next to each file (artist page only).
+export function commissionCard(item, options = {}) {
+  const actions = options.actions || [];
+  const badges = (item.tags || []).map((tag) =>
+    el("span", { class: `badge ${tag}`, text: TAG_LABELS[tag] || tag })
+  );
   return el("article", { class: "card item" }, [
     preview(item),
     el("div", { class: "item-body" }, [
-      el("div", { class: "item-top" }, [
-        el("h3", { text: item.title }),
-        el("span", { class: `badge ${item.status}`, text: STATUS_LABELS[item.status] || item.status }),
-      ]),
+      el("div", { class: "item-top" }, [el("h3", { text: item.title }), el("div", { class: "badges" }, badges)]),
       el("p", { class: "muted", text: `${item.clientName} · ${formatDate(item.submissionDate)}` }),
       item.notes ? el("p", { class: "notes", text: item.notes }) : null,
-      fileLine ? el("p", { class: "muted small", text: fileLine }) : null,
-      extras.length ? el("div", { class: "item-actions" }, extras) : null,
+      fileGroups(item, options.onRemoveFile),
+      ...actions,
     ]),
   ]);
 }

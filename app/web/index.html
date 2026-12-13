@@ -45,23 +45,30 @@
               Submission date
               <input name="submissionDate" type="date" required />
             </label>
-            <label>
-              Status
-              <select name="status">
-                <option value="in_progress">In progress</option>
-                <option value="delivered">Delivered</option>
-                <option value="paid">Paid</option>
-              </select>
-            </label>
           </div>
+          <fieldset class="tag-pick">
+            <legend>Tags</legend>
+            <label class="check"><input type="checkbox" name="tags" value="in_progress" checked /> In progress</label>
+            <label class="check"><input type="checkbox" name="tags" value="delivered" /> Delivered</label>
+            <label class="check"><input type="checkbox" name="tags" value="paid" /> Paid</label>
+          </fieldset>
           <label>
             Notes
             <textarea name="notes" rows="2" maxlength="2000"></textarea>
           </label>
-          <label>
-            Artwork file
-            <input name="file" type="file" />
-          </label>
+          <div class="grid">
+            <label>
+              File (optional, you can add files later)
+              <input name="file" type="file" />
+            </label>
+            <label>
+              File type
+              <select name="fileKind">
+                <option value="showcase">Showcase (preview)</option>
+                <option value="deliver">Delivery (final file)</option>
+              </select>
+            </label>
+          </div>
           <div class="form-actions">
             <button id="save" type="submit" class="button primary">Save commission</button>
             <span id="form-status" class="muted"></span>

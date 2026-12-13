@@ -328,6 +328,97 @@ textarea:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.tag-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.tag-pick legend {
+  font-size: 0.85rem;
+  color: var(--muted);
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+label.check input {
+  width: auto;
+  padding: 0;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.files {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+
+.file-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.file-group .kind {
+  color: var(--muted);
+  min-width: 68px;
+}
+
+.file {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.file a {
+  color: var(--accent);
+}
+
+.file-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.file-remove:hover {
+  color: var(--danger);
+}
+
+.item-actions {
+  flex-wrap: wrap;
+}
+
+.item-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+
 [hidden] {
   display: none !important;
 }
